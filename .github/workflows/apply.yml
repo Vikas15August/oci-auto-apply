@@ -1,0 +1,65 @@
+name: Auto Apply OCI Stack
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  apply-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Install OCI CLI
+        run: pip install --quiet oci-cli
+
+      - name: Configure OCI Credentials
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.oci
+          printf "%s\n" "$OCI_PRIVATE_KEY" > ~/.oci/oci_api_key.pem
+          chmod 600 ~/.oci/oci_api_key.pem
+          cat <<EOF > ~/.oci/config
+          [DEFAULT]
+          user=$OCI_USER_OCID
+          fingerprint=$OCI_FINGERPRINT
+          tenancy=$OCI_TENANCY_OCID
+          region=ap-mumbai-1
+          key_file=~/.oci/oci_api_key.pem
+          EOF
+
+      - name: Auto Apply Loop
+        env:
+          OCI_STACK_ID: ${{ secrets.OCI_STACK_ID }}
+        run: |
+          SECONDS=0
+          while [ $SECONDS -lt 1200 ]; do
+            SUCCEEDED=$(oci resource-manager job list --stack-id "$OCI_STACK_ID" --lifecycle-state SUCCEEDED --query "length(data)" --raw-output 2>/dev/null || echo "0")
+            SUCCEEDED=${SUCCEEDED:-0}
+            if [ "$SUCCEEDED" -gt "0" ]; then
+              echo "SUCCESS! Instance create ho chuka hai."
+              exit 0
+            fi
+
+            ACTIVE=$(oci resource-manager job list --stack-id "$OCI_STACK_ID" --query "length(data[?\"lifecycle-state\"=='IN_PROGRESS' || \"lifecycle-state\"=='ACCEPTED'])" --raw-output 2>/dev/null || echo "0")
+            ACTIVE=${ACTIVE:-0}
+            if [ "$ACTIVE" -gt "0" ]; then
+              echo "Ek job pehle se chal rahi hai, 30 second wait kar rahe hain..."
+              sleep 30
+              continue
+            fi
+
+            echo "Apply job trigger kar rahe hain..."
+            oci resource-manager job create-apply-job \
+              --stack-id "$OCI_STACK_ID" \
+              --execution-plan-strategy AUTO_APPROVED \
+              --wait-for-state SUCCEEDED \
+              --wait-for-state FAILED || true
+
+            sleep 15
+          done
+          
