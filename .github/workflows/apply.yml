@@ -37,18 +37,18 @@ jobs:
             local hint="$4"
 
             if [ -z "$val" ]; then
-              echo " खाली (Missing) है!"
+              echo "❌ गड़बड़ी: $name खाली (Missing) है!"
               ERROR=1
               return
             fi
 
             if [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
-              echo "ड़ी: $name के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!"
+              echo "❌ गड़बड़ी: $name के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!"
               ERROR=1
             fi
 
             if [ -n "$pattern" ] && ! [[ "$val" =~ $pattern ]]; then
-              echo " का फॉर्मेट गलत है! ($hint)"
+              echo "❌ गड़बड़ी: $name का फॉर्मेट गलत है! ($hint)"
               ERROR=1
             fi
           }
@@ -63,7 +63,7 @@ jobs:
             echo "❌ गड़बड़ी: OCI_PRIVATE_KEY खाली (Missing) है!"
             ERROR=1
           elif ! echo "$OCI_PRIVATE_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
-            echo "ड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!"
+            echo "❌ गड़बड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!"
             ERROR=1
           fi
 
@@ -110,6 +110,8 @@ jobs:
               --wait-for-state FAILED \
               --wait-for-state CANCELED \
               --wait-interval-seconds 15 2>&1 || true)
+
+            echo "$response"
 
             if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
               echo "🎉 मुबारक हो! Stack Apply SUCCEEDED हो गया है!"
