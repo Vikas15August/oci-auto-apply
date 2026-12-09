@@ -2,11 +2,11 @@ name: Auto Apply OCI Stack
 
 on:
   schedule:
-    - cron: '0 * * * *' # हर 1 घंटे में चलेगा (~30 मिनट कोशिश + ~30 मिनट रेस्ट)
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 permissions:
-  actions: write # इंस्टेंस बनने पर वर्कफ़्लो को खुद बंद करने की अनुमति
+  actions: write
 
 concurrency:
   group: oci-auto-apply
@@ -43,7 +43,7 @@ jobs:
             fi
 
             if [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
-              echo "❌ गड़बड़ी: $name के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!"
+              echo " के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!"
               ERROR=1
             fi
 
@@ -60,10 +60,10 @@ jobs:
           check_secret "OCI_REGION" "$OCI_REGION" "^[a-z0-9-]+$" "जैसे: ap-hyderabad-1 या ap-mumbai-1"
 
           if [ -z "$OCI_PRIVATE_KEY" ]; then
-            echo "❌ गड़बड़ी: OCI_PRIVATE_KEY खाली (Missing) है!"
+            echo "ड़ी: OCI_PRIVATE_KEY खाली (Missing) है!"
             ERROR=1
           elif ! echo "$OCI_PRIVATE_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
-            echo "❌ गड़बड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!"
+            echo "ड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!"
             ERROR=1
           fi
 
@@ -96,7 +96,7 @@ jobs:
           EOF
           chmod 600 ~/.oci/config
 
-      - name: Auto Apply Loop (Every 2 Mins)
+      - name: Auto Apply Loop
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -112,7 +112,7 @@ jobs:
               --wait-for-state SUCCEEDED \
               --wait-for-state FAILED \
               --wait-for-state CANCELED \
-              --wait-interval-seconds 15 2>&1)
+              --wait-interval-seconds 15 2>&1) || true
 
             if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
               echo "🎉 मुबारक हो! Stack Apply SUCCEEDED हो गया है (इंस्टेंस बन गया है)!"
@@ -123,9 +123,12 @@ jobs:
               echo "⚠️ Rate limit hit (429). Waiting 120 seconds..."
               sleep 120
             else
-              echo "❌ Attempt failed (शायद Out of Capacity). 120 सेकंड बाद फिर कोशिश होगी..."
+              echo "❌ Attempt failed. OCI का जवाब:"
+              echo "$response"
+              echo "⏳ 120 सेकंड बाद फिर कोशिश होगी..."
               sleep 120
             fi
             COUNT=$((COUNT+1))
           done
-          echo "Finished $MAX_RETRIES attempts. अब रेस्ट के बाद अगला शेड्यूल खुद चलेगा।"
+          echo "🔄 14 प्रयास पूरे हो गए। अब 15 मिनट (900 सेकंड) का रेस्ट लिया जा रहा है..."
+          sleep 900
