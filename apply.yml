@@ -49,15 +49,15 @@ jobs:
               --display-name "AutoApplyJob_$(date +%Y%m%d_%H%M%S)" 2>&1)
 
             if echo "$response" | grep -q "TooManyRequests"; then
-              echo "Rate limit hit (429). Backing off for 90 seconds..."
-              sleep 90
+              echo "Rate limit hit (429). Backing off for 120 seconds..."
+              sleep 120
             elif echo "$response" | grep -qE '"lifecycle-state": "(ACCEPTED|IN_PROGRESS|SUCCEEDED)"'; then
               echo "Apply job successfully started!"
               exit 0
             else
               echo "Response: $response"
-              echo "Waiting 60 seconds before next attempt..."
-              sleep 60
+              echo "Waiting 120 seconds before next attempt..."
+              sleep 120
             fi
             COUNT=$((COUNT+1))
           done
