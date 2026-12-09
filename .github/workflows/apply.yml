@@ -93,28 +93,32 @@ jobs:
           EOF
           chmod 600 ~/.oci/config
 
-      - name: Auto Apply Loop with Back-off
+      - name: Auto Apply Loop (Every 2 Mins)
         run: |
           MAX_RETRIES=14
           COUNT=0
           while [ $COUNT -lt $MAX_RETRIES ]; do
-            echo "Attempting to apply stack... (Attempt $((COUNT+1))/$MAX_RETRIES)"
+            echo "🚀 Attempt $((COUNT+1))/$MAX_RETRIES: Applying OCI Stack..."
+            
             response=$(oci resource-manager job create-apply-job \
               --stack-id "${{ secrets.OCI_STACK_OCID }}" \
               --execution-plan-strategy AUTO_APPROVED \
-              --display-name "AutoApplyJob_$(date +%Y%m%d_%H%M%S)" 2>&1)
+              --display-name "AutoApplyJob_$(date +%Y%m%d_%H%M%S)" \
+              --wait-for-state SUCCEEDED \
+              --wait-for-state FAILED \
+              --wait-for-state CANCELED \
+              --wait-interval-seconds 15 2>&1)
 
-            if echo "$response" | grep -q "TooManyRequests"; then
-              echo "Rate limit hit (429). Backing off for 120 seconds..."
-              sleep 120
-            elif echo "$response" | grep -qE '"lifecycle-state": "(ACCEPTED|IN_PROGRESS|SUCCEEDED)"'; then
-              echo "Apply job successfully started!"
+            if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
+              echo "🎉 मुबारक हो! Stack Apply SUCCEEDED हो गया है (इंस्टेंस बन गया है)!"
               exit 0
+            elif echo "$response" | grep -q "TooManyRequests"; then
+              echo "⚠️ Rate limit hit (429). Waiting 120 seconds..."
+              sleep 120
             else
-              echo "Response: $response"
-              echo "Waiting 120 seconds before next attempt..."
+              echo "❌ Attempt failed (शायद Out of Capacity). 120 सेकंड बाद फिर कोशिश होगी..."
               sleep 120
             fi
             COUNT=$((COUNT+1))
           done
-          echo "Finished 14 attempts. Next scheduled run will take over."
+          echo "Finished $MAX_RETRIES attempts. Next scheduled run will take over."
