@@ -73,9 +73,9 @@ jobs:
 
       - name: Install OCI CLI
         run: |
-          curl -L -O https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.oci-cli.sh
-          chmod +x install.oci-cli.sh
-          ./install.oci-cli.sh --accept-all-defaults
+          curl -L -O https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.sh
+          chmod +x install.sh
+          ./install.sh --accept-all-defaults
           echo "$HOME/bin" >> $GITHUB_PATH
 
       - name: Configure OCI Credentials
