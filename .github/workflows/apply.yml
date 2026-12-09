@@ -2,27 +2,88 @@ name: Auto Apply OCI Stack
 
 on:
   schedule:
-    - cron: '0 * * * *' # Har 1 ghante par chalega (45 min kaam + 15 min rest)
+    - cron: '0 * * * *' # हर 1 घंटे में चलेगा
   workflow_dispatch:
 
 permissions:
-  actions: write # Success ke baad workflow ko auto-disable karne ke liye
+  actions: write # इंस्टेंस बनने पर वर्कफ़्लो को खुद बंद करने की अनुमति
+
+concurrency:
+  group: oci-auto-apply
+  cancel-in-progress: false
 
 jobs:
-  auto-apply:
+  apply-stack:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Pre-Check Secrets
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_STACK_OCID: ${{ secrets.OCI_STACK_OCID }}
+        run: |
+          ERROR=0
+
+          check_secret() {
+            local name="$1"
+            local val="$2"
+            local pattern="$3"
+            local hint="$4"
+
+            if [ -z "$val" ]; then
+              echo " खाली (Missing) है!"
+              ERROR=1
+              return
+            fi
+
+            if [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
+              echo "ड़ी: $name के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!"
+              ERROR=1
+            fi
+
+            if [ -n "$pattern" ] && ! [[ "$val" =~ $pattern ]]; then
+              echo " का फॉर्मेट गलत है! ($hint)"
+              ERROR=1
+            fi
+          }
+
+          check_secret "OCI_USER_OCID" "$OCI_USER_OCID" "^ocid1\.user\." "यह 'ocid1.user.' से शुरू होना चाहिए"
+          check_secret "OCI_TENANCY_OCID" "$OCI_TENANCY_OCID" "^ocid1\.tenancy\." "यह 'ocid1.tenancy.' से शुरू होना चाहिए"
+          check_secret "OCI_STACK_OCID" "$OCI_STACK_OCID" "^ocid1\.ormstack\." "यह 'ocid1.ormstack.' से शुरू होना चाहिए"
+          check_secret "OCI_FINGERPRINT" "$OCI_FINGERPRINT" "^([0-9a-fA-F]{2}:){15}[0-9a-fA-F]{2}$" "यह 'xx:xx:xx:...' (16 जोड़े) के फॉर्मेट में होना चाहिए"
+          check_secret "OCI_REGION" "$OCI_REGION" "^[a-z0-9-]+$" "जैसे: ap-hyderabad-1 या ap-mumbai-1"
+
+          if [ -z "$OCI_PRIVATE_KEY" ]; then
+            echo "❌ गड़बड़ी: OCI_PRIVATE_KEY खाली (Missing) है!"
+            ERROR=1
+          elif ! echo "$OCI_PRIVATE_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
+            echo "ड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!"
+            ERROR=1
+          fi
+
+          if [ $ERROR -eq 1 ]; then
+            echo "⚠️ ऊपर दी गई गड़बड़ियों को GitHub Secrets में ठीक करें और फिर से रन करें।"
+            exit 1
+          else
+            echo "✅ सभी 6 सीक्रेट्स मौजूद हैं और सही फॉर्मेट में हैं!"
+          fi
+
       - name: Install OCI CLI
         run: |
           pip install oci-cli
 
-      - name: Configure OCI CLI
+      - name: Configure OCI Credentials
         run: |
           mkdir -p ~/.oci
           echo "${{ secrets.OCI_PRIVATE_KEY }}" > ~/.oci/oci_api_key.pem
           chmod 600 ~/.oci/oci_api_key.pem
-
-          cat <<EOF > ~/.oci/config
+          cat << EOF > ~/.oci/config
           [DEFAULT]
           user=${{ secrets.OCI_USER_OCID }}
           fingerprint=${{ secrets.OCI_FINGERPRINT }}
@@ -32,31 +93,36 @@ jobs:
           EOF
           chmod 600 ~/.oci/config
 
-      - name: Auto Apply Loop (45 Mins Work, Every 2 Mins)
+      - name: Auto Apply Loop
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          END_TIME=$((SECONDS + 2700)) # 45 minutes = 2700 seconds
-          ATTEMPT=1
-
-          while [ $SECONDS -lt $END_TIME ]; do
-            echo "=== Attempt #$ATTEMPT shuru ho raha hai ==="
-
-            OUTPUT=$(oci resource-manager job create-apply-job \
-              --stack-id "${{ secrets.OCI_STACK_ID }}" \
+          MAX_RETRIES=14
+          COUNT=0
+          while [ $COUNT -lt $MAX_RETRIES ]; do
+            echo "🚀 Attempt $((COUNT+1))/$MAX_RETRIES: Applying OCI Stack..."
+            
+            response=$(oci resource-manager job create-apply-job \
+              --stack-id "${{ secrets.OCI_STACK_OCID }}" \
               --execution-plan-strategy AUTO_APPROVED \
+              --display-name "AutoApplyJob_$(date +%Y%m%d_%H%M%S)" \
               --wait-for-state SUCCEEDED \
-              --wait-for-state FAILED 2>&1 || true)
+              --wait-for-state FAILED \
+              --wait-for-state CANCELED \
+              --wait-interval-seconds 15 2>&1 || true)
 
-            if echo "$OUTPUT" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
-              echo "SUCCESS! Stack apply ho gaya. Workflow ko disable kar rahe hain..."
+            if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
+              echo "🎉 मुबारक हो! Stack Apply SUCCEEDED हो गया है!"
+              echo "🛑 अब इस वर्कफ़्लो को हमेशा के लिए बंद (Disable) किया जा रहा है..."
               gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
               exit 0
+            elif echo "$response" | grep -q "TooManyRequests"; then
+              echo "⚠️ Rate limit hit (429). Waiting 120 seconds..."
+              sleep 120
+            else
+              echo "❌ Attempt failed. 120 सेकंड बाद फिर कोशिश होगी..."
+              sleep 120
             fi
-
-            echo "Abhi capacity nahi mili ya fail hua. 30 seconds baad fir try karenge..."
-            ATTEMPT=$((ATTEMPT + 1))
-            sleep 30
+            COUNT=$((COUNT+1))
           done
-
-          echo "45 minute pure ho gaye. Ab 15 minute rest, agle ghante fir chalega."
+          echo "Finished $MAX_RETRIES attempts. अब रेस्ट के बाद अगला शेड्यूल खुद चलेगा।"
