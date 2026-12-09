@@ -54,9 +54,9 @@ jobs:
               exit 0
             fi
 
-            echo "Abhi capacity nahi mili ya fail hua. 2 minute baad fir try karenge..."
+            echo "Abhi capacity nahi mili ya fail hua. 30 seconds baad fir try karenge..."
             ATTEMPT=$((ATTEMPT + 1))
-            sleep 120
+            sleep 30
           done
 
           echo "45 minute pure ho gaye. Ab 15 minute rest, agle ghante fir chalega."
