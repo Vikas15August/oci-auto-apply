@@ -2,133 +2,42 @@ name: Auto Apply OCI Stack
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '0 * * * *' # Har 1 ghante mein chalega (45 min work + 15 min rest)
   workflow_dispatch:
 
 permissions:
-  actions: write
-
-concurrency:
-  group: oci-auto-apply
-  cancel-in-progress: false
+  actions: write # Workflow ko auto-disable karne ke liye zaroori hai
 
 jobs:
-  apply-stack:
+  apply-oci:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Pre-Check Secrets
-        env:
-          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
-          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
-          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
-          OCI_REGION: ${{ secrets.OCI_REGION }}
-          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
-          OCI_STACK_OCID: ${{ secrets.OCI_STACK_OCID }}
-        run: |
-          ERROR=0
+      # Yahan aapka OCI CLI setup step aayega (jo pehle se chal raha tha)
 
-          check_secret() {
-            local name="$1"
-            local val="$2"
-            local pattern="$3"
-            local hint="$4"
-
-            if [ -z "$val" ]; then
-              echo "❌ गड़बड़ी: $name खाली (Missing) है!"
-              ERROR=1
-              return
-            fi
-
-            if [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
-              echo " के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!"
-              ERROR=1
-            fi
-
-            if [ -n "$pattern" ] && ! [[ "$val" =~ $pattern ]]; then
-              echo "❌ गड़बड़ी: $name का फॉर्मेट गलत है! ($hint)"
-              ERROR=1
-            fi
-          }
-
-          check_secret "OCI_USER_OCID" "$OCI_USER_OCID" "^ocid1\.user\." "यह 'ocid1.user.' से शुरू होना चाहिए"
-          check_secret "OCI_TENANCY_OCID" "$OCI_TENANCY_OCID" "^ocid1\.tenancy\." "यह 'ocid1.tenancy.' से शुरू होना चाहिए"
-          check_secret "OCI_STACK_OCID" "$OCI_STACK_OCID" "^ocid1\.ormstack\." "यह 'ocid1.ormstack.' से शुरू होना चाहिए"
-          check_secret "OCI_FINGERPRINT" "$OCI_FINGERPRINT" "^([0-9a-fA-F]{2}:){15}[0-9a-fA-F]{2}$" "यह 'xx:xx:xx:...' (16 जोड़े) के फॉर्मेट में होना चाहिए"
-          check_secret "OCI_REGION" "$OCI_REGION" "^[a-z0-9-]+$" "जैसे: ap-hyderabad-1 या ap-mumbai-1"
-
-          if [ -z "$OCI_PRIVATE_KEY" ]; then
-            echo "ड़ी: OCI_PRIVATE_KEY खाली (Missing) है!"
-            ERROR=1
-          elif ! echo "$OCI_PRIVATE_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
-            echo "ड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!"
-            ERROR=1
-          fi
-
-          if [ $ERROR -eq 1 ]; then
-            echo "⚠️ ऊपर दी गई गड़बड़ियों को GitHub Secrets में ठीक करें और फिर से रन करें।"
-            exit 1
-          else
-            echo "✅ सभी 6 सीक्रेट्स मौजूद हैं और सही फॉर्मेट में हैं!"
-          fi
-
-      - name: Install OCI CLI
-        run: |
-          curl -L -O https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.sh
-          chmod +x install.sh
-          ./install.sh --accept-all-defaults
-          echo "$HOME/bin" >> $GITHUB_PATH
-
-      - name: Configure OCI Credentials
-        run: |
-          mkdir -p ~/.oci
-          echo "${{ secrets.OCI_PRIVATE_KEY }}" > ~/.oci/oci_api_key.pem
-          chmod 600 ~/.oci/oci_api_key.pem
-          cat << EOF > ~/.oci/config
-          [DEFAULT]
-          user=${{ secrets.OCI_USER_OCID }}
-          fingerprint=${{ secrets.OCI_FINGERPRINT }}
-          tenancy=${{ secrets.OCI_TENANCY_OCID }}
-          region=${{ secrets.OCI_REGION }}
-          key_file=~/.oci/oci_api_key.pem
-          EOF
-          chmod 600 ~/.oci/config
-
-      - name: Auto Apply Loop
+      - name: 45-Min Retry Loop
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          MAX_RETRIES=14
-          COUNT=0
-          while [ $COUNT -lt $MAX_RETRIES ]; do
-            echo "🚀 Attempt $((COUNT+1))/$MAX_RETRIES: Applying OCI Stack..."
-            
-            response=$(oci resource-manager job create-apply-job \
-              --stack-id "${{ secrets.OCI_STACK_OCID }}" \
-              --execution-plan-strategy AUTO_APPROVED \
-              --display-name "AutoApplyJob_$(date +%Y%m%d_%H%M%S)" \
-              --wait-for-state SUCCEEDED \
-              --wait-for-state FAILED \
-              --wait-for-state CANCELED \
-              --wait-interval-seconds 15 2>&1) || true
+          END_TIME=$((SECONDS + 2700)) # 45 minutes = 2700 seconds
+          ATTEMPT=1
 
-            if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
-              echo "🎉 मुबारक हो! Stack Apply SUCCEEDED हो गया है (इंस्टेंस बन गया है)!"
-              echo "🛑 अब इस वर्कफ़्लो को हमेशा के लिए बंद (Disable) किया जा रहा है..."
-              gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
+          while [ $SECONDS -lt $END_TIME ]; do
+            echo "Attempt #$ATTEMPT shuru ho raha hai..."
+
+            # Yahan aapka OCI apply command aayega
+            # Agar command succeed ho jaye:
+            if oci resource-manager job create-apply-job --stack-id "${{ secrets.OCI_STACK_ID }}" --execution-plan-strategy AUTO_APPROVED --wait-for-state SUCCEEDED --wait-for-state FAILED | grep -q '"lifecycle-state": "SUCCEEDED"'; then
+              echo "Kaam pura ho gaya! Workflow disable kar rahe hain..."
+              gh workflow disable "Auto Apply OCI Stack" --repo ${{ github.repository }}
               exit 0
-            elif echo "$response" | grep -q "TooManyRequests"; then
-              echo "⚠️ Rate limit hit (429). Waiting 120 seconds..."
-              sleep 120
-            else
-              echo "❌ Attempt failed. OCI का जवाब:"
-              echo "$response"
-              echo "⏳ 120 सेकंड बाद फिर कोशिश होगी..."
-              sleep 120
             fi
-            COUNT=$((COUNT+1))
+
+            echo "Failed ya capacity nahi mili. 60 second baad fir try karenge..."
+            ATTEMPT=$((ATTEMPT + 1))
+            sleep 60
           done
-          echo "🔄 14 प्रयास पूरे हो गए। अब 15 मिनट (900 सेकंड) का रेस्ट लिया जा रहा है..."
-          sleep 900
+
+          echo "45 minute pure ho gaye. Ab 15 minute rest, agle ghante fir chalega."
