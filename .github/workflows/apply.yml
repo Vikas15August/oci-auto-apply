@@ -2,7 +2,7 @@ name: Auto Apply OCI Stack
 
 on:
   schedule:
-    - cron: '0 * * * *' # हर 1 घंटे में चलेगा
+    - cron: '0 * * * *' # हर 1 घंटे में चलेगा (45 मिनट काम + 15 मिनट रेस्ट)
   workflow_dispatch:
 
 permissions:
@@ -37,18 +37,18 @@ jobs:
             local hint="$4"
 
             if [ -z "$val" ]; then
-              echo "❌ गड़बड़ी: $name खाली (Missing) है!"
+              echo -e "\033[1;31m❌ गड़बड़ी: $name खाली (Missing) है!\033[0m"
               ERROR=1
               return
             fi
 
             if [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
-              echo "❌ गड़बड़ी: $name के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!"
+              echo -e "\033[1;31m❌ गड़बड़ी: $name के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!\033[0m"
               ERROR=1
             fi
 
             if [ -n "$pattern" ] && ! [[ "$val" =~ $pattern ]]; then
-              echo "❌ गड़बड़ी: $name का फॉर्मेट गलत है! ($hint)"
+              echo -e "\033[1;31m❌ गड़बड़ी: $name का फॉर्मेट गलत है! ($hint)\033[0m"
               ERROR=1
             fi
           }
@@ -60,18 +60,18 @@ jobs:
           check_secret "OCI_REGION" "$OCI_REGION" "^[a-z0-9-]+$" "जैसे: ap-hyderabad-1 या ap-mumbai-1"
 
           if [ -z "$OCI_PRIVATE_KEY" ]; then
-            echo "❌ गड़बड़ी: OCI_PRIVATE_KEY खाली (Missing) है!"
+            echo -e "\033[1;31m❌ गड़बड़ी: OCI_PRIVATE_KEY खाली (Missing) है!\033[0m"
             ERROR=1
           elif ! echo "$OCI_PRIVATE_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
-            echo "❌ गड़बड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!"
+            echo -e "\033[1;31m❌ गड़बड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!\033[0m"
             ERROR=1
           fi
 
           if [ $ERROR -eq 1 ]; then
-            echo "⚠️ ऊपर दी गई गड़बड़ियों को GitHub Secrets में ठीक करें और फिर से रन करें।"
+            echo -e "\033[1;33m⚠️ ऊपर दी गई गड़बड़ियों को GitHub Secrets में ठीक करें और फिर से रन करें।\033[0m"
             exit 1
           else
-            echo "✅ सभी 6 सीक्रेट्स मौजूद हैं और सही फॉर्मेट में हैं!"
+            echo -e "\033[1;32m✅ सभी 6 सीक्रेट्स मौजूद हैं और सही फॉर्मेट में हैं!\033[0m"
           fi
 
       - name: Install OCI CLI
@@ -97,11 +97,35 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          MAX_RETRIES=14
-          COUNT=0
-          while [ $COUNT -lt $MAX_RETRIES ]; do
-            echo "🚀 Attempt $((COUNT+1))/$MAX_RETRIES: Applying OCI Stack..."
-            
+          # रंगों की सेटिंग (Bold & Colorful Logs)
+          GREEN='\033[1;32m'
+          RED='\033[1;31m'
+          YELLOW='\033[1;33m'
+          BLUE='\033[1;34m'
+          CYAN='\033[1;36m'
+          NC='\033[0m' # No Color
+
+          START_TIME=$(date +%s)
+          MAX_DURATION=2700 # 45 मिनट (45 * 60 सेकंड)
+          ATTEMPT=1
+
+          while true; do
+            CURRENT_TIME=$(date +%s)
+            ELAPSED=$((CURRENT_TIME - START_TIME))
+
+            # अगर 45 मिनट पूरे हो गए, तो 15 मिनट के रेस्ट के लिए बाहर निकलें (अगला क्रॉन खुद चलेगा)
+            if [ $ELAPSED -ge $MAX_DURATION ]; then
+              echo -e "\n${CYAN}============================================================${NC}"
+              echo -e "${CYAN}💤 45 मिनट का सेशन पूरा हुआ। अब 15 मिनट का रेस्ट रहेगा।${NC}"
+              echo -e "${CYAN}🔄 अगला शेड्यूल अपने आप शुरू हो जाएगा।${NC}"
+              echo -e "${CYAN}============================================================${NC}"
+              break
+            fi
+
+            echo -e "\n${BLUE}============================================================${NC}"
+            echo -e "${BLUE}🚀 Attempt #$ATTEMPT | समय: $(date '+%H:%M:%S') | OCI Stack अप्लाई हो रहा है...${NC}"
+            echo -e "${BLUE}============================================================${NC}"
+
             response=$(oci resource-manager job create-apply-job \
               --stack-id "${{ secrets.OCI_STACK_OCID }}" \
               --execution-plan-strategy AUTO_APPROVED \
@@ -111,20 +135,32 @@ jobs:
               --wait-for-state CANCELED \
               --wait-interval-seconds 15 2>&1 || true)
 
+            # लंबा रॉ आउटपुट छिपा रहेगा, क्लिक करके देख सकते हैं
+            echo "::group::📄 पूरा रॉ रिस्पॉन्स देखने के लिए क्लिक करें (Raw Output)"
             echo "$response"
+            echo "::endgroup::"
 
             if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
-              echo "🎉 मुबारक हो! Stack Apply SUCCEEDED हो गया है!"
-              echo "🛑 अब इस वर्कफ़्लो को हमेशा के लिए बंद (Disable) किया जा रहा है..."
+              echo -e "${GREEN}🎉 मुबारक हो! STATUS: SUCCEEDED (इंस्टेंस बन गया है!)${NC}"
+              echo -e "${GREEN}🛑 अब इस वर्कफ़्लो को हमेशा के लिए बंद (Disable) किया जा रहा है...${NC}"
               gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
               exit 0
-            elif echo "$response" | grep -q "TooManyRequests"; then
-              echo "⚠️ Rate limit hit (429). Waiting 120 seconds..."
+
+            elif echo "$response" | grep -qiE "TooManyRequests|429"; then
+              echo -e "${YELLOW}⚠️ ERROR: TOO MANY REQUESTS (Rate Limit Hit - 429)${NC}"
+              echo -e "${YELLOW}⏳ ओरेकल ने रिक्वेस्ट रोकी है। अब 30 मिनट (1800 सेकंड) का रेस्ट लिया जा रहा है...${NC}"
+              sleep 1800
+
+            elif echo "$response" | grep -qi "Out of host capacity"; then
+              echo -e "${CYAN}ℹ️ STATUS: FAILED | कारण: Out of Host Capacity (सर्वर अभी खाली नहीं है)${NC}"
+              echo -e "${CYAN}⏳ 2 मिनट (120 सेकंड) बाद फिर से कोशिश होगी...${NC}"
               sleep 120
+
             else
-              echo "❌ Attempt failed. 120 सेकंड बाद फिर कोशिश होगी..."
+              echo -e "${RED}❌ STATUS: FAILED | कोई अन्य गड़बड़ी आई है (विवरण के लिए ऊपर Raw Output खोलें)${NC}"
+              echo -e "${RED}⏳ 2 मिनट (120 सेकंड) बाद फिर से कोशिश होगी...${NC}"
               sleep 120
             fi
-            COUNT=$((COUNT+1))
+
+            ATTEMPT=$((ATTEMPT+1))
           done
-          echo "Finished $MAX_RETRIES attempts. अब रेस्ट के बाद अगला शेड्यूल खुद चलेगा।"
