@@ -5,61 +5,116 @@ on:
     - cron: '*/15 * * * *'
   workflow_dispatch:
 
+concurrency:
+  group: oci-auto-apply
+  cancel-in-progress: false
+
 jobs:
   apply-stack:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
     steps:
-      - name: Install OCI CLI
-        run: pip install --quiet oci-cli
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
-      - name: Configure OCI Credentials
+      - name: Pre-Check Secrets
         env:
           OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
-          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
           OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_STACK_OCID: ${{ secrets.OCI_STACK_OCID }}
+        run: |
+          ERROR=0
+
+          check_secret() {
+            local name="$1"
+            local val="$2"
+            local pattern="$3"
+            local hint="$4"
+
+            if [ -z "$val" ]; then
+              echo "❌ गड़बड़ी: $name खाली (Missing) है!"
+              ERROR=1
+              return
+            fi
+
+            if [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
+              echo "❌ गड़बड़ी: $name के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!"
+              ERROR=1
+            fi
+
+            if [ -n "$pattern" ] && ! [[ "$val" =~ $pattern ]]; then
+              echo "❌ गड़बड़ी: $name का फॉर्मेट गलत है! ($hint)"
+              ERROR=1
+            fi
+          }
+
+          check_secret "OCI_USER_OCID" "$OCI_USER_OCID" "^ocid1\.user\." "यह 'ocid1.user.' से शुरू होना चाहिए"
+          check_secret "OCI_TENANCY_OCID" "$OCI_TENANCY_OCID" "^ocid1\.tenancy\." "यह 'ocid1.tenancy.' से शुरू होना चाहिए"
+          check_secret "OCI_STACK_OCID" "$OCI_STACK_OCID" "^ocid1\.ormstack\." "यह 'ocid1.ormstack.' से शुरू होना चाहिए"
+          check_secret "OCI_FINGERPRINT" "$OCI_FINGERPRINT" "^([0-9a-fA-F]{2}:){15}[0-9a-fA-F]{2}$" "यह 'xx:xx:xx:...' (16 जोड़े) के फॉर्मेट में होना चाहिए"
+          check_secret "OCI_REGION" "$OCI_REGION" "^[a-z0-9-]+$" "जैसे: ap-hyderabad-1 या ap-mumbai-1"
+
+          if [ -z "$OCI_PRIVATE_KEY" ]; then
+            echo "❌ गड़बड़ी: OCI_PRIVATE_KEY खाली (Missing) है!"
+            ERROR=1
+          elif ! echo "$OCI_PRIVATE_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
+            echo "❌ गड़बड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!"
+            ERROR=1
+          fi
+
+          if [ $ERROR -eq 1 ]; then
+            echo "⚠️ ऊपर दी गई गड़बड़ियों को GitHub Secrets में ठीक करें और फिर से रन करें।"
+            exit 1
+          else
+            echo "✅ सभी 6 सीक्रेट्स मौजूद हैं और सही फॉर्मेट में हैं!"
+          fi
+
+      - name: Install OCI CLI
+        run: |
+          curl -L -O https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.oci-cli.sh
+          chmod +x install.oci-cli.sh
+          ./install.oci-cli.sh --accept-all-defaults
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: Configure OCI Credentials
         run: |
           mkdir -p ~/.oci
-          printf "%s\n" "$OCI_PRIVATE_KEY" > ~/.oci/oci_api_key.pem
+          echo "${{ secrets.OCI_PRIVATE_KEY }}" > ~/.oci/oci_api_key.pem
           chmod 600 ~/.oci/oci_api_key.pem
-          cat <<EOF > ~/.oci/config
+          cat << EOF > ~/.oci/config
           [DEFAULT]
-          user=$OCI_USER_OCID
-          fingerprint=$OCI_FINGERPRINT
-          tenancy=$OCI_TENANCY_OCID
-          region=ap-mumbai-1
+          user=${{ secrets.OCI_USER_OCID }}
+          fingerprint=${{ secrets.OCI_FINGERPRINT }}
+          tenancy=${{ secrets.OCI_TENANCY_OCID }}
+          region=${{ secrets.OCI_REGION }}
           key_file=~/.oci/oci_api_key.pem
           EOF
+          chmod 600 ~/.oci/config
 
-      - name: Auto Apply Loop
-        env:
-          OCI_STACK_ID: ${{ secrets.OCI_STACK_ID }}
+      - name: Auto Apply Loop with Back-off
         run: |
-          SECONDS=0
-          while [ $SECONDS -lt 1200 ]; do
-            SUCCEEDED=$(oci resource-manager job list --stack-id "$OCI_STACK_ID" --lifecycle-state SUCCEEDED --query "length(data)" --raw-output 2>/dev/null || echo "0")
-            SUCCEEDED=${SUCCEEDED:-0}
-            if [ "$SUCCEEDED" -gt "0" ]; then
-              echo "SUCCESS! Instance create ho chuka hai."
-              exit 0
-            fi
-
-            ACTIVE=$(oci resource-manager job list --stack-id "$OCI_STACK_ID" --query "length(data[?\"lifecycle-state\"=='IN_PROGRESS' || \"lifecycle-state\"=='ACCEPTED'])" --raw-output 2>/dev/null || echo "0")
-            ACTIVE=${ACTIVE:-0}
-            if [ "$ACTIVE" -gt "0" ]; then
-              echo "Ek job pehle se chal rahi hai, 30 second wait kar rahe hain..."
-              sleep 30
-              continue
-            fi
-
-            echo "Apply job trigger kar rahe hain..."
-            oci resource-manager job create-apply-job \
-              --stack-id "$OCI_STACK_ID" \
+          MAX_RETRIES=14
+          COUNT=0
+          while [ $COUNT -lt $MAX_RETRIES ]; do
+            echo "Attempting to apply stack... (Attempt $((COUNT+1))/$MAX_RETRIES)"
+            response=$(oci resource-manager job create-apply-job \
+              --stack-id "${{ secrets.OCI_STACK_OCID }}" \
               --execution-plan-strategy AUTO_APPROVED \
-              --wait-for-state SUCCEEDED \
-              --wait-for-state FAILED || true
+              --display-name "AutoApplyJob_$(date +%Y%m%d_%H%M%S)" 2>&1)
 
-            sleep 15
+            if echo "$response" | grep -q "TooManyRequests"; then
+              echo "Rate limit hit (429). Backing off for 120 seconds..."
+              sleep 120
+            elif echo "$response" | grep -qE '"lifecycle-state": "(ACCEPTED|IN_PROGRESS|SUCCEEDED)"'; then
+              echo "Apply job successfully started!"
+              exit 0
+            else
+              echo "Response: $response"
+              echo "Waiting 120 seconds before next attempt..."
+              sleep 120
+            fi
+            COUNT=$((COUNT+1))
           done
-          
+          echo "Finished 14 attempts. Next scheduled run will take over."
