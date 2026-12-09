@@ -2,22 +2,37 @@ name: Auto Apply OCI Stack
 
 on:
   schedule:
-    - cron: '0 * * * *' # Har 1 ghante mein chalega (45 min work + 15 min rest)
+    - cron: '0 * * * *' # Har 1 ghante par chalega (45 min kaam + 15 min rest)
   workflow_dispatch:
 
 permissions:
-  actions: write # Workflow ko auto-disable karne ke liye zaroori hai
+  actions: write # Success ke baad workflow ko auto-disable karne ke liye
 
 jobs:
-  apply-oci:
+  auto-apply:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Install OCI CLI
+        run: |
+          pip install oci-cli
 
-      # Yahan aapka OCI CLI setup step aayega (jo pehle se chal raha tha)
+      - name: Configure OCI CLI
+        run: |
+          mkdir -p ~/.oci
+          echo "${{ secrets.OCI_PRIVATE_KEY }}" > ~/.oci/oci_api_key.pem
+          chmod 600 ~/.oci/oci_api_key.pem
 
-      - name: 45-Min Retry Loop
+          cat <<EOF > ~/.oci/config
+          [DEFAULT]
+          user=${{ secrets.OCI_USER_OCID }}
+          fingerprint=${{ secrets.OCI_FINGERPRINT }}
+          tenancy=${{ secrets.OCI_TENANCY_OCID }}
+          region=${{ secrets.OCI_REGION }}
+          key_file=~/.oci/oci_api_key.pem
+          EOF
+          chmod 600 ~/.oci/config
+
+      - name: Auto Apply Loop (45 Mins Work, Every 2 Mins)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -25,19 +40,23 @@ jobs:
           ATTEMPT=1
 
           while [ $SECONDS -lt $END_TIME ]; do
-            echo "Attempt #$ATTEMPT shuru ho raha hai..."
+            echo "=== Attempt #$ATTEMPT shuru ho raha hai ==="
 
-            # Yahan aapka OCI apply command aayega
-            # Agar command succeed ho jaye:
-            if oci resource-manager job create-apply-job --stack-id "${{ secrets.OCI_STACK_ID }}" --execution-plan-strategy AUTO_APPROVED --wait-for-state SUCCEEDED --wait-for-state FAILED | grep -q '"lifecycle-state": "SUCCEEDED"'; then
-              echo "Kaam pura ho gaya! Workflow disable kar rahe hain..."
-              gh workflow disable "Auto Apply OCI Stack" --repo ${{ github.repository }}
+            OUTPUT=$(oci resource-manager job create-apply-job \
+              --stack-id "${{ secrets.OCI_STACK_ID }}" \
+              --execution-plan-strategy AUTO_APPROVED \
+              --wait-for-state SUCCEEDED \
+              --wait-for-state FAILED 2>&1 || true)
+
+            if echo "$OUTPUT" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
+              echo "SUCCESS! Stack apply ho gaya. Workflow ko disable kar rahe hain..."
+              gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
               exit 0
             fi
 
-            echo "Failed ya capacity nahi mili. 60 second baad fir try karenge..."
+            echo "Abhi capacity nahi mili ya fail hua. 2 minute baad fir try karenge..."
             ATTEMPT=$((ATTEMPT + 1))
-            sleep 60
+            sleep 120
           done
 
           echo "45 minute pure ho gaye. Ab 15 minute rest, agle ghante fir chalega."
