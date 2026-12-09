@@ -76,7 +76,7 @@ jobs:
 
       - name: Install OCI CLI
         run: |
-          pip install oci-cli
+          pip install --quiet oci-cli
 
       - name: Configure OCI Credentials
         run: |
@@ -97,13 +97,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # रंगों की सेटिंग (Bold & Colorful Logs)
           GREEN='\033[1;32m'
           RED='\033[1;31m'
           YELLOW='\033[1;33m'
           BLUE='\033[1;34m'
           CYAN='\033[1;36m'
-          NC='\033[0m' # No Color
+          NC='\033[0m'
 
           START_TIME=$(date +%s)
           MAX_DURATION=2700 # 45 मिनट (45 * 60 सेकंड)
@@ -113,7 +112,6 @@ jobs:
             CURRENT_TIME=$(date +%s)
             ELAPSED=$((CURRENT_TIME - START_TIME))
 
-            # अगर 45 मिनट पूरे हो गए, तो 15 मिनट के रेस्ट के लिए बाहर निकलें (अगला क्रॉन खुद चलेगा)
             if [ $ELAPSED -ge $MAX_DURATION ]; then
               echo -e "\n${CYAN}============================================================${NC}"
               echo -e "${CYAN}💤 45 मिनट का सेशन पूरा हुआ। अब 15 मिनट का रेस्ट रहेगा।${NC}"
@@ -135,10 +133,23 @@ jobs:
               --wait-for-state CANCELED \
               --wait-interval-seconds 15 2>&1 || true)
 
-            # लंबा रॉ आउटपुट छिपा रहेगा, क्लिक करके देख सकते हैं
             echo "::group::📄 पूरा रॉ रिस्पॉन्स देखने के लिए क्लिक करें (Raw Output)"
             echo "$response"
             echo "::endgroup::"
+
+            # रिस्पॉन्स से Job OCID निकालना ताकि अंदर का असली Terraform Log पढ़ा जा सके
+            JOB_ID=$(echo "$response" | grep -o '"id": *"ocid1\.ormjob\.[^"]*"' | head -n 1 | sed 's/.*"id": *"\([^"]*\)".*/\1/')
+            JOB_LOGS=""
+
+            if [ -n "$JOB_ID" ]; then
+              sleep 3
+              JOB_LOGS=$(oci resource-manager job get-job-logs-content --job-id "$JOB_ID" 2>&1 || true)
+              echo "::group::🔍 Terraform का असली Job Log देखने के लिए क्लिक करें"
+              echo "$JOB_LOGS"
+              echo "::endgroup::"
+            fi
+
+            FULL_OUTPUT="$response"$'\n'"$JOB_LOGS"
 
             if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
               echo -e "${GREEN}🎉 मुबारक हो! STATUS: SUCCEEDED (इंस्टेंस बन गया है!)${NC}"
@@ -146,20 +157,22 @@ jobs:
               gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
               exit 0
 
-            elif echo "$response" | grep -qiE "TooManyRequests|429"; then
+            elif echo "$FULL_OUTPUT" | grep -qiE "TooManyRequests|429"; then
               echo -e "${YELLOW}⚠️ ERROR: TOO MANY REQUESTS (Rate Limit Hit - 429)${NC}"
               echo -e "${YELLOW}⏳ ओरेकल ने रिक्वेस्ट रोकी है। अब 30 मिनट (1800 सेकंड) का रेस्ट लिया जा रहा है...${NC}"
               sleep 1800
 
-            elif echo "$response" | grep -qi "Out of host capacity"; then
+            elif echo "$FULL_OUTPUT" | grep -qiE "Out of host capacity|Out of capacity"; then
               echo -e "${CYAN}ℹ️ STATUS: FAILED | कारण: Out of Host Capacity (सर्वर अभी खाली नहीं है)${NC}"
-              echo -e "${CYAN}⏳ 2 मिनट (120 सेकंड) बाद फिर से कोशिश होगी...${NC}"
-              sleep 120
+              echo -e "${CYAN}⏳ 3 मिनट (180 सेकंड) बाद फिर से कोशिश होगी...${NC}"
+              sleep 180
 
             else
-              echo -e "${RED}❌ STATUS: FAILED | कोई अन्य गड़बड़ी आई है (विवरण के लिए ऊपर Raw Output खोलें)${NC}"
-              echo -e "${RED}⏳ 2 मिनट (120 सेकंड) बाद फिर से कोशिश होगी...${NC}"
-              sleep 120
+              echo -e "${RED}❌ STATUS: FAILED | Terraform कॉन्फ़िगरेशन या स्टैक में कोई गड़बड़ी है!${NC}"
+              echo -e "${YELLOW}📌 मुख्य एरर लाइनें:${NC}"
+              echo "$JOB_LOGS" | grep -iE "Error:|│ Error" -A 3 || echo "ऊपर 'Terraform का असली Job Log' खोलकर पूरा एरर देखें।"
+              echo -e "${RED}⏳ 3 मिनट (180 सेकंड) बाद फिर से कोशिश होगी...${NC}"
+              sleep 180
             fi
 
             ATTEMPT=$((ATTEMPT+1))
