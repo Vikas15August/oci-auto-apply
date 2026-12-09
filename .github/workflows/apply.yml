@@ -2,11 +2,11 @@ name: Auto Apply OCI Stack
 
 on:
   schedule:
-    - cron: '0 * * * *' # हर 1 घंटे में चलेगा (45 मिनट काम + 15 मिनट रेस्ट)
+    - cron: '17 * * * *' # हर घंटे की 17वीं मिनट पर चलेगा (कम ट्रैफिक के कारण समय पर शुरू होगा)
   workflow_dispatch:
 
 permissions:
-  actions: write # इंस्टेंस बनने पर वर्कफ़्लो को खुद बंद करने की अनुमति
+  actions: write
 
 concurrency:
   group: oci-auto-apply
@@ -130,14 +130,13 @@ jobs:
               --display-name "AutoApplyJob_$(date +%Y%m%d_%H%M%S)" \
               --wait-for-state SUCCEEDED \
               --wait-for-state FAILED \
-              --wait-for-state CANCELED \
-              --wait-interval-seconds 15 2>&1 || true)
+              --wait-interval-seconds 15 \
+              --max-wait-seconds 300 2>&1 || true)
 
             echo "::group::📄 पूरा रॉ रिस्पॉन्स देखने के लिए क्लिक करें (Raw Output)"
             echo "$response"
             echo "::endgroup::"
 
-            # रिस्पॉन्स से Job OCID निकालना ताकि अंदर का असली Terraform Log पढ़ा जा सके
             JOB_ID=$(echo "$response" | grep -o '"id": *"ocid1\.ormjob\.[^"]*"' | head -n 1 | sed 's/.*"id": *"\([^"]*\)".*/\1/')
             JOB_LOGS=""
 
@@ -159,20 +158,20 @@ jobs:
 
             elif echo "$FULL_OUTPUT" | grep -qiE "TooManyRequests|429"; then
               echo -e "${YELLOW}⚠️ ERROR: TOO MANY REQUESTS (Rate Limit Hit - 429)${NC}"
-              echo -e "${YELLOW}⏳ ओरेकल ने रिक्वेस्ट रोकी है। अब 30 मिनट (1800 सेकंड) का रेस्ट लिया जा रहा है...${NC}"
-              sleep 1800
+              echo -e "${YELLOW}⏳ ओरेकल ने रिक्वेस्ट रोकी है। अब 10 मिनट (600 सेकंड) का रेस्ट लिया जा रहा है...${NC}"
+              sleep 900
 
             elif echo "$FULL_OUTPUT" | grep -qiE "Out of host capacity|Out of capacity"; then
               echo -e "${CYAN}ℹ️ STATUS: FAILED | कारण: Out of Host Capacity (सर्वर अभी खाली नहीं है)${NC}"
-              echo -e "${CYAN}⏳ 3 मिनट (180 सेकंड) बाद फिर से कोशिश होगी...${NC}"
-              sleep 180
+              echo -e "${CYAN}⏳ 4 मिनट (240 सेकंड) बाद फिर से कोशिश होगी...${NC}"
+              sleep 240
 
             else
               echo -e "${RED}❌ STATUS: FAILED | Terraform कॉन्फ़िगरेशन या स्टैक में कोई गड़बड़ी है!${NC}"
               echo -e "${YELLOW}📌 मुख्य एरर लाइनें:${NC}"
               echo "$JOB_LOGS" | grep -iE "Error:|│ Error" -A 3 || echo "ऊपर 'Terraform का असली Job Log' खोलकर पूरा एरर देखें।"
-              echo -e "${RED}⏳ 3 मिनट (180 सेकंड) बाद फिर से कोशिश होगी...${NC}"
-              sleep 180
+              echo -e "${RED}⏳ 4 मिनट (240 सेकंड) बाद फिर से कोशिश होगी...${NC}"
+              sleep 240
             fi
 
             ATTEMPT=$((ATTEMPT+1))
