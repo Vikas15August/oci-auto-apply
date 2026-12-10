@@ -117,7 +117,7 @@ jobs:
               echo -e "${CYAN}💤 45 मिनट का सेशन पूरा हुआ। अब 15 मिनट का रेस्ट रहेगा।${NC}"
               echo -e "${CYAN}🔄 अगला शेड्यूल अपने आप शुरू हो जाएगा।${NC}"
               echo -e "${CYAN}============================================================${NC}"
-              break
+              GH_TOKEN "{{ secrets.GITHUB_TOKEN }}" gh workflow run "Auto Apply OCI Stack" --repo "{{ github.repository }}"
             fi
 
             echo -e "\n${BLUE}============================================================${NC}"
