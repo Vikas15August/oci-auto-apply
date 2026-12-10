@@ -153,7 +153,7 @@ jobs:
             if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
               echo -e "${GREEN}🎉 मुबारक हो! STATUS: SUCCEEDED (इंस्टेंस बन गया है!)${NC}"
               echo -e "${GREEN}🛑 अब इस वर्कफ़्लो को हमेशा के लिए बंद (Disable) किया जा रहा है...${NC}"
-              gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
+              GH_TOKEN=${{ secrets.GITHUB_TOKEN }} gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
               exit 0
 
             elif echo "$FULL_OUTPUT" | grep -qiE "TooManyRequests|429"; then
