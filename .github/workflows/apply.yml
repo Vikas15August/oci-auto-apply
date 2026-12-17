@@ -117,7 +117,8 @@ jobs:
               echo -e "${CYAN}💤 45 मिनट का सेशन पूरा हुआ। अब 15 मिनट का रेस्ट रहेगा।${NC}"
               echo -e "${CYAN}🔄 अगला शेड्यूल अपने आप शुरू हो जाएगा।${NC}"
               echo -e "${CYAN}============================================================${NC}"
-              GH_TOKEN=${{ secrets.GITHUB_TOKEN }}" gh workflow run "Auto Apply OCI Stack" --repo "{{ github.repository }}"
+              gh workflow run "Auto Apply OCI Stack" --repo "${{ github.repository }}"
+              exit 0
             fi
 
             echo -e "\n${BLUE}============================================================${NC}"
@@ -153,12 +154,12 @@ jobs:
             if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
               echo -e "${GREEN}🎉 मुबारक हो! STATUS: SUCCEEDED (इंस्टेंस बन गया है!)${NC}"
               echo -e "${GREEN}🛑 अब इस वर्कफ़्लो को हमेशा के लिए बंद (Disable) किया जा रहा है...${NC}"
-              GH_TOKEN=${{ secrets.GITHUB_TOKEN }} gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
+              gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
               exit 0
 
             elif echo "$FULL_OUTPUT" | grep -qiE "TooManyRequests|429"; then
               echo -e "${YELLOW}⚠️ ERROR: TOO MANY REQUESTS (Rate Limit Hit - 429)${NC}"
-              echo -e "${YELLOW}⏳ ओरेकल ने रिक्वेस्ट रोकी है। अब 10 मिनट (600 सेकंड) का रेस्ट लिया जा रहा है...${NC}"
+              echo -e "${YELLOW}⏳ ओरेकल ने रिक्वेस्ट रोकी है। अब 15 मिनट (900 सेकंड) का रेस्ट लिया जा रहा है...${NC}"
               sleep 900
 
             elif echo "$FULL_OUTPUT" | grep -qiE "Out of host capacity|Out of capacity"; then
