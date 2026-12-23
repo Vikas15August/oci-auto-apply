@@ -2,7 +2,7 @@ name: Auto Apply OCI Stack
 
 on:
   schedule:
-    - cron: '17 * * * *' # हर घंटे की 17वीं मिनट पर चलेगा (कम ट्रैफिक के कारण समय पर शुरू होगा)
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+
   apply-stack:
     runs-on: ubuntu-latest
     steps:
@@ -29,24 +30,20 @@ jobs:
           OCI_STACK_OCID: ${{ secrets.OCI_STACK_OCID }}
         run: |
           ERROR=0
-
           check_secret() {
             local name="$1"
             local val="$2"
             local pattern="$3"
             local hint="$4"
-
             if [ -z "$val" ]; then
               echo -e "\033[1;31m❌ गड़बड़ी: $name खाली (Missing) है!\033[0m"
               ERROR=1
               return
             fi
-
             if [[ "$val" =~ ^[[:space:]] || "$val" =~ [[:space:]]$ ]]; then
               echo -e "\033[1;31m❌ गड़बड़ी: $name के शुरू या अंत में एक्स्ट्रा स्पेस/नई लाइन है!\033[0m"
               ERROR=1
             fi
-
             if [ -n "$pattern" ] && ! [[ "$val" =~ $pattern ]]; then
               echo -e "\033[1;31m❌ गड़बड़ी: $name का फॉर्मेट गलत है! ($hint)\033[0m"
               ERROR=1
@@ -60,7 +57,7 @@ jobs:
           check_secret "OCI_REGION" "$OCI_REGION" "^[a-z0-9-]+$" "जैसे: ap-hyderabad-1 या ap-mumbai-1"
 
           if [ -z "$OCI_PRIVATE_KEY" ]; then
-            echo -e "\033[1;31m❌ गड़बड़ी: OCI_PRIVATE_KEY खाली (Missing) है!\033[0m"
+            echo -e "\033[1;31m_PRIVATE_KEY खाली (Missing) है!\033[0m"
             ERROR=1
           elif ! echo "$OCI_PRIVATE_KEY" | grep -q "BEGIN.*PRIVATE KEY"; then
             echo -e "\033[1;31m❌ गड़बड़ी: OCI_PRIVATE_KEY में 'BEGIN PRIVATE KEY' हेडर नहीं है!\033[0m"
@@ -125,44 +122,67 @@ jobs:
             echo -e "${BLUE}🚀 Attempt #$ATTEMPT | समय: $(date '+%H:%M:%S') | OCI Stack अप्लाई हो रहा है...${NC}"
             echo -e "${BLUE}============================================================${NC}"
 
-            response=$(oci resource-manager job create-apply-job \
+            # 1. बिना किसी टाइमआउट के जॉब बनाएँ (असिंक्रोनस)
+            create_response=$(oci resource-manager job create-apply-job \
               --stack-id "${{ secrets.OCI_STACK_OCID }}" \
               --execution-plan-strategy AUTO_APPROVED \
-              --display-name "AutoApplyJob_$(date +%Y%m%d_%H%M%S)" \
-              --wait-for-state SUCCEEDED \
-              --wait-for-state FAILED \
-              --wait-interval-seconds 15 \
-              --max-wait-seconds 300 2>&1 || true)
+              --display-name "AutoApplyJob_$(date +%Y%m%d_%H%M%S)" 2>&1 || true)
 
-            echo "::group::📄 पूरा रॉ रिस्पॉन्स देखने के लिए क्लिक करें (Raw Output)"
-            echo "$response"
+            echo "::group::📄 क्रिएट जॉब रिस्पॉन्स (Create Job Response)"
+            echo "$create_response"
             echo "::endgroup::"
 
-            JOB_ID=$(echo "$response" | grep -o '"id": *"ocid1\.ormjob\.[^"]*"' | head -n 1 | sed 's/.*"id": *"\([^"]*\)".*/\1/')
-            JOB_LOGS=""
+            JOB_ID=$(echo "$create_response" | grep -o '"id": *"ocid1\.ormjob\.[^"]*"' | head -n 1 | sed 's/.*"id": *"\([^"]*\)".*/\1/')
 
-            if [ -n "$JOB_ID" ]; then
-              sleep 3
-              JOB_LOGS=$(oci resource-manager job get-job-logs-content --job-id "$JOB_ID" 2>&1 || true)
-              echo "::group::🔍 Terraform का असली Job Log देखने के लिए क्लिक करें"
-              echo "$JOB_LOGS"
-              echo "::endgroup::"
+            if [ -z "$JOB_ID" ]; then
+              echo -e "${RED}❌ Job ID नहीं मिला! क्रिएशन रिस्पॉन्स देखें (हो सकता है API लिमिट हिट हुई हो)।${NC}"
+              echo -e "${YELLOW}⏳ 2 मिनट रुककर फिर प्रयास होगा...${NC}"
+              sleep 120
+              ATTEMPT=$((ATTEMPT+1))
+              continue
             fi
 
-            FULL_OUTPUT="$response"$'\n'"$JOB_LOGS"
+            echo -e "📌 मॉनिटरिंग Job ID: $JOB_ID"
 
-            if echo "$response" | grep -q '"lifecycle-state": "SUCCEEDED"'; then
+            # 2. लूप में स्टेटस पोल करें (जब तक SUCCEEDED या FAILED न हो)
+            while true; do
+              sleep 15
+              job_status_resp=$(oci resource-manager job get --job-id "$JOB_ID" 2>&1 || true)
+              LIFECYCLE_STATE=$(echo "$job_status_resp" | grep -o '"lifecycle-state": *"[^"]*"' | head -n 1 | awk -F'"' '{print $4}')
+
+              echo "📊 वर्तमान लाइव स्टेटस: ${LIFECYCLE_STATE:-Unknown}"
+
+              if [ "$LIFECYCLE_STATE" == "SUCCEEDED" ] || [ "$LIFECYCLE_STATE" == "FAILED" ]; then
+                echo -e "✅ जॉब का फाइनल स्टेटस: $LIFECYCLE_STATE"
+                break
+              elif echo "$job_status_resp" | grep -qiE "ACCEPTED|IN_PROGRESS|UPDATING"; then
+                continue
+              else
+                echo -e "⚠️ स्टेटस कन्फर्म नहीं हुआ, अगले चक्र में फिर चेक होगा..."
+              fi
+            done
+
+            # 3. जॉब खत्म होने के बाद पूरा लॉग निकालें
+            sleep 5
+            echo -e "\n🔍 Job Log निकाला जा रहा है..."
+            JOB_LOGS=$(oci resource-manager job get-job-logs-content --job-id "$JOB_ID" 2>&1 || true)
+
+            echo "::group::🔍 Terraform का असली Job Log (Full Output)"
+            echo "$JOB_LOGS"
+            echo "::endgroup::"
+
+            if [ "$LIFECYCLE_STATE" == "SUCCEEDED" ]; then
               echo -e "${GREEN}🎉 मुबारक हो! STATUS: SUCCEEDED (इंस्टेंस बन गया है!)${NC}"
               echo -e "${GREEN}🛑 अब इस वर्कफ़्लो को हमेशा के लिए बंद (Disable) किया जा रहा है...${NC}"
               gh workflow disable "Auto Apply OCI Stack" --repo "${{ github.repository }}"
               exit 0
 
-            elif echo "$FULL_OUTPUT" | grep -qiE "TooManyRequests|429"; then
+            elif echo "$JOB_LOGS" | grep -qiE "TooManyRequests|429"; then
               echo -e "${YELLOW}⚠️ ERROR: TOO MANY REQUESTS (Rate Limit Hit - 429)${NC}"
               echo -e "${YELLOW}⏳ ओरेकल ने रिक्वेस्ट रोकी है। अब 15 मिनट (900 सेकंड) का रेस्ट लिया जा रहा है...${NC}"
               sleep 900
 
-            elif echo "$FULL_OUTPUT" | grep -qiE "Out of host capacity|Out of capacity"; then
+            elif echo "$JOB_LOGS" | grep -qiE "Out of host capacity|Out of capacity"; then
               echo -e "${CYAN}ℹ️ STATUS: FAILED | कारण: Out of Host Capacity (सर्वर अभी खाली नहीं है)${NC}"
               echo -e "${CYAN}⏳ 4 मिनट (240 सेकंड) बाद फिर से कोशिश होगी...${NC}"
               sleep 240
@@ -170,7 +190,7 @@ jobs:
             else
               echo -e "${RED}❌ STATUS: FAILED | Terraform कॉन्फ़िगरेशन या स्टैक में कोई गड़बड़ी है!${NC}"
               echo -e "${YELLOW}📌 मुख्य एरर लाइनें:${NC}"
-              echo "$JOB_LOGS" | grep -iE "Error:|│ Error" -A 3 || echo "ऊपर 'Terraform का असली Job Log' खोलकर पूरा एरर देखें।"
+              echo "$JOB_LOGS" | grep -iE "Error:|│ Error" -A 3
               echo -e "${RED}⏳ 4 मिनट (240 सेकंड) बाद फिर से कोशिश होगी...${NC}"
               sleep 240
             fi
